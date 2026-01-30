@@ -6,8 +6,6 @@ class PremiumRainWrapper extends StatelessWidget {
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        // 建议背景放一个深蓝/深灰色调的图片
-        Container(color: const Color(0xFF0F172A)),
         const DynamicRain(count: 60), // 前景雨，较亮
         const DynamicRain(count: 40, isBackground: true), // 背景雨，较暗较小
       ],

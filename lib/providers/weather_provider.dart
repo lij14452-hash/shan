@@ -81,7 +81,17 @@ class WeatherProvider extends ChangeNotifier {
 
   // 初始化天气数据
   Future<void> initialize() async {
-    await _getCurrentLocation();
+    try {
+      await _getCurrentLocation();
+    } catch (e) {
+      // 如果获取位置失败，使用固定的雨天主题，确保各平台一致
+      setState(() {
+        _weatherType = 'Rain';
+        _cityName = '北京';
+        _temperature = 20.0;
+        _isLoading = false;
+      });
+    }
   }
 
   // 获取当前位置

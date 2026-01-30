@@ -34,15 +34,12 @@ void main() async {
     }
   }
 
+  // 创建默认的 Provider 实例，不进行同步初始化
   final userProvider = UserProvider();
-  await userProvider.initialize();
-
   final weatherProvider = WeatherProvider();
-  await weatherProvider.initialize();
 
-  // 预加载一言缓存
-  final quoteService = QuoteService();
-  await quoteService.preloadCache();
+  // 强制设置为雨天主题，确保各平台一致
+  weatherProvider.setRainyTheme();
 
   runApp(
     MultiProvider(
