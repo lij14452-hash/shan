@@ -1,0 +1,20 @@
+{
+  "name": "my-ai-proxy",
+  "version": "1.0.0",
+  "description": "DeepSeek API proxy for Flutter app",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [
+    "ai",
+    "proxy",
+    "deepseek",
+    "flutter"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "axios": "^1.6.0"
+  }
+}

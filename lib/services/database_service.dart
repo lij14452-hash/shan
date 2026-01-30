@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite_common/sqflite.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 import '../models/quote.dart';
 import '../models/user.dart';
 import '../models/comment.dart';
@@ -40,6 +42,8 @@ class DatabaseService
     if (kIsWeb) {
       databaseFactory = databaseFactoryFfiWeb;
     } else {
+      // 在非Web平台上需要初始化SQLite环境
+      sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
     }
 
@@ -53,8 +57,14 @@ class DatabaseService
         ),
       );
     } else {
-      final dbPath = await getDatabasesPath();
-      final path = join(dbPath, 'sentensense.db');
+      // 尝试使用path_provider获取应用文档目录
+      final directory = await getApplicationDocumentsDirectory();
+      final path = join(directory.path, 'sentensense.db');
+      print('数据库路径: $path');
+
+      // 确保目录存在
+      await Directory(directory.path).create(recursive: true);
+
       _db = await databaseFactory.openDatabase(
         path,
         options: OpenDatabaseOptions(
@@ -62,6 +72,14 @@ class DatabaseService
           onCreate: _onCreate,
         ),
       );
+    }
+
+    // 确保数据库使用UTF-8编码
+    try {
+      await db.rawQuery('PRAGMA encoding = "UTF-8";');
+      print('数据库编码设置为UTF-8');
+    } catch (e) {
+      print('设置数据库编码失败: $e');
     }
 
     _isInitialized = true;
@@ -380,7 +398,8 @@ class DatabaseService
 
   @override
   Future<List<Quote>> getAllQuotes() async {
-    final List<Map<String, dynamic>> maps = await db.query('quotes');
+    final List<Map<String, dynamic>> maps =
+        await db.rawQuery('SELECT * FROM quotes ORDER BY RANDOM()');
     return List.generate(maps.length, (i) => Quote.fromMap(maps[i]));
   }
 
@@ -419,6 +438,19 @@ class DatabaseService
 
   @override
   Future<QuoteId> insertQuote(Quote quote) async {
+    // 检查是否已存在相同的句子
+    final existingQuotes = await db.query(
+      'quotes',
+      where: 'text = ?',
+      whereArgs: [quote.text],
+    );
+
+    if (existingQuotes.isNotEmpty) {
+      // 已存在相同句子，返回现有ID
+      return QuoteId.fromInt(existingQuotes.first['id'] as int);
+    }
+
+    // 不存在重复，插入新句子
     final id = await db.insert('quotes', quote.toMap());
     return QuoteId.fromInt(id);
   }
@@ -476,9 +508,9 @@ class DatabaseService
           'avatar': avatar ?? '',
           'password_hash': passwordHash,
           'avatar_color': avatarColor ?? '#4CAF50',
-          'created_at': createdAt?.millisecondsSinceEpoch ??
+          'created_at': createdAt.millisecondsSinceEpoch ??
               DateTime.now().millisecondsSinceEpoch,
-          'updated_at': updatedAt?.millisecondsSinceEpoch ??
+          'updated_at': updatedAt.millisecondsSinceEpoch ??
               DateTime.now().millisecondsSinceEpoch,
         },
         conflictAlgorithm: ConflictAlgorithm.abort,

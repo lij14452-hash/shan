@@ -49,6 +49,8 @@ class UserComment {
   final String content;
   final int? parentId;
   final DateTime createdAt;
+  final String? userName;
+  final String? userAvatar;
 
   UserComment({
     this.id,
@@ -57,16 +59,34 @@ class UserComment {
     required this.content,
     this.parentId,
     required this.createdAt,
+    this.userName,
+    this.userAvatar,
   });
 
   factory UserComment.fromJson(Map<String, dynamic> json) {
+    // 处理created_at字段，支持ISO格式字符串和毫秒时间戳
+    DateTime createdAt;
+    final createdAtValue = json['created_at'];
+    if (createdAtValue is String) {
+      // 尝试解析ISO格式字符串
+      createdAt = DateTime.parse(createdAtValue);
+    } else if (createdAtValue is int) {
+      // 尝试解析毫秒时间戳
+      createdAt = DateTime.fromMillisecondsSinceEpoch(createdAtValue);
+    } else {
+      // 默认使用当前时间
+      createdAt = DateTime.now();
+    }
+
     return UserComment(
       id: json['id'],
       quoteId: json['quote_id'],
       userId: json['user_id'],
       content: json['content'],
       parentId: json['parent_id'],
-      createdAt: DateTime.fromMillisecondsSinceEpoch(json['created_at']),
+      createdAt: createdAt,
+      userName: json['nickname'] ?? json['user_name'],
+      userAvatar: json['avatar'] ?? json['user_avatar'],
     );
   }
 
@@ -78,6 +98,8 @@ class UserComment {
       'content': content,
       'parent_id': parentId,
       'created_at': createdAt.millisecondsSinceEpoch,
+      'user_name': userName,
+      'user_avatar': userAvatar,
     };
   }
 }

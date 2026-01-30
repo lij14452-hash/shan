@@ -1,6 +1,7 @@
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import '../models/quote.dart';
-import '../repositories/quote_repository.dart';
+import '../services/quote_service.dart';
 import '../services/database_service.dart';
 
 class QuoteProvider extends ChangeNotifier {
@@ -15,7 +16,7 @@ class QuoteProvider extends ChangeNotifier {
   String _selectedCategory = '全部';
   List<String> _categories = [];
 
-  final QuoteRepository _databaseService = DatabaseService();
+  final QuoteService _quoteService = QuoteService();
 
   // ===== 对外暴露 =====
   bool get isLoading => _isLoading;
@@ -37,6 +38,9 @@ class QuoteProvider extends ChangeNotifier {
 
   List<String> get categories => ['全部', ..._categories];
   String get selectedCategory => _selectedCategory;
+
+  // 获取所有quotes（用于句子列表屏幕）
+  List<Quote> get allQuotes => _currentQuotes;
 
   // ===== 初始化（只执行一次）=====
   Future<void> init() async {
@@ -66,24 +70,23 @@ class QuoteProvider extends ChangeNotifier {
   // ===== 实际加载逻辑 =====
   Future<void> _loadQuotes() async {
     try {
-      // 确保数据库已初始化并包含数据
-      print('Initializing and migrating database...');
-      await _databaseService.initAndMigrate();
-      print('Database initialization and migration completed');
-
-      // 从数据库加载数据
-      print('Loading quotes from database...');
-      final allQuotes = await _databaseService.getAllQuotes();
-      print('Quotes loaded from database: ${allQuotes.length}');
+      // 从后端API加载数据
+      print('Loading quotes from backend API...');
+      final allQuotes = await _quoteService.getAllQuotes();
+      print('Quotes loaded from API: ${allQuotes.length}');
       if (allQuotes.isNotEmpty) {
         print('First quote: ${allQuotes.first.text}');
       }
-      _allQuotes.addAll(allQuotes);
+
+      // 去重后添加到列表
+      final uniqueQuotes = _removeDuplicates(allQuotes);
+      print('Unique quotes after deduplication: ${uniqueQuotes.length}');
+      _allQuotes.addAll(uniqueQuotes);
       print('Total quotes in provider: ${_allQuotes.length}');
 
-      // 如果数据库中没有名言，添加一些默认数据
+      // 如果API中没有名言，添加一些默认数据
       if (_allQuotes.isEmpty) {
-        print('No quotes found in database, adding default quotes...');
+        print('No quotes found in API, adding default quotes...');
         _addDefaultQuotes();
       }
 
@@ -107,6 +110,21 @@ class QuoteProvider extends ChangeNotifier {
     }
   }
 
+  // 去重方法
+  List<Quote> _removeDuplicates(List<Quote> quotes) {
+    final seenTexts = <String>{};
+    final uniqueQuotes = <Quote>[];
+
+    for (final quote in quotes) {
+      if (!seenTexts.contains(quote.text)) {
+        seenTexts.add(quote.text);
+        uniqueQuotes.add(quote);
+      }
+    }
+
+    return uniqueQuotes;
+  }
+
   // 添加默认名言
   void _addDefaultQuotes() {
     _allQuotes.addAll([
@@ -124,7 +142,7 @@ class QuoteProvider extends ChangeNotifier {
         text: '心若不动，风又奈何；你若不伤，岁月无恙。',
         author: '未知',
         source: '网络格言',
-        category: '心态调节',
+        category: '心态',
         tags: ['心境', '禅意', '平和'],
         priority: 2,
       ),
@@ -142,7 +160,7 @@ class QuoteProvider extends ChangeNotifier {
         text: '真正的幸福，不是活成别人那样，而是能够按照自己的意愿去生活。',
         author: '未知',
         source: '网络格言',
-        category: '幸福',
+        category: '人生感悟',
         tags: ['幸福', '生活', '自我'],
         priority: 2,
       ),
@@ -159,10 +177,19 @@ class QuoteProvider extends ChangeNotifier {
   }
 
   Future<void> _extractCategories() async {
+    // 定义常用分类列表
+    final commonCategories = {'人生感悟', '励志', '心态'};
     final categorySet = <String>{};
+
     for (var quote in _allQuotes) {
       if (quote.category.isNotEmpty) {
-        categorySet.add(quote.category);
+        // 只添加常用分类
+        if (commonCategories.contains(quote.category)) {
+          categorySet.add(quote.category);
+        } else {
+          // 其他分类统一为'其他'
+          categorySet.add('其他');
+        }
       }
     }
     _categories = categorySet.toList()..sort();
@@ -179,8 +206,18 @@ class QuoteProvider extends ChangeNotifier {
     List<Quote> filtered = List.from(_allQuotes);
 
     if (_searchQuery.isNotEmpty) {
-      // 如果有搜索条件，使用数据库搜索（因为可能涉及到全文搜索优化）
-      filtered = await _databaseService.searchQuotes(_searchQuery);
+      // 如果有搜索条件，使用内存搜索
+      filtered = filtered
+          .where((quote) =>
+              quote.text.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              quote.author.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              quote.source.toLowerCase().contains(_searchQuery.toLowerCase()) ||
+              quote.category
+                  .toLowerCase()
+                  .contains(_searchQuery.toLowerCase()) ||
+              quote.tags.any((tag) =>
+                  tag.toLowerCase().contains(_searchQuery.toLowerCase())))
+          .toList();
     }
 
     if (_selectedCategory != '全部') {
@@ -199,6 +236,22 @@ class QuoteProvider extends ChangeNotifier {
     final quotes = _filteredQuotes.isNotEmpty ? _filteredQuotes : _allQuotes;
     if (quotes.isEmpty) return;
     _currentIndex = (_currentIndex + 1) % quotes.length;
+    notifyListeners();
+  }
+
+  void previousQuote() {
+    final quotes = _filteredQuotes.isNotEmpty ? _filteredQuotes : _allQuotes;
+    if (quotes.isEmpty) return;
+    _currentIndex = (_currentIndex - 1 + quotes.length) % quotes.length;
+    notifyListeners();
+  }
+
+  void randomQuote() {
+    final quotes = _filteredQuotes.isNotEmpty ? _filteredQuotes : _allQuotes;
+    if (quotes.isEmpty) return;
+    // 生成一个随机索引
+    final random = Random();
+    _currentIndex = random.nextInt(quotes.length);
     notifyListeners();
   }
 
@@ -237,7 +290,31 @@ class QuoteProvider extends ChangeNotifier {
   }
 
   Future<int> getTotalQuotesCount() async {
-    return await _databaseService.getTotalQuotesCount();
+    return _allQuotes.length;
+  }
+
+  // 从hitokoto API获取句子
+  Future<Quote?> getHitokotoQuote() async {
+    try {
+      final quote = await _quoteService.getHitokotoQuote();
+      if (quote != null) {
+        // 将hitokoto的句子保存到数据库
+        final dbService = DatabaseService();
+        await dbService.init();
+        await dbService.insertQuote(quote);
+        print('hitokoto句子已保存到数据库');
+
+        // 将hitokoto的句子添加到列表中
+        _allQuotes.insert(0, quote);
+        _filteredQuotes.insert(0, quote);
+        _currentIndex = 0;
+        notifyListeners();
+      }
+      return quote;
+    } catch (e) {
+      if (kDebugMode) print('从hitokoto API获取句子失败: $e');
+      return null;
+    }
   }
 
   int getFilteredQuotesCount() {
@@ -246,10 +323,42 @@ class QuoteProvider extends ChangeNotifier {
   }
 
   Future<List<Quote>> getQuotesByTag(String tag) async {
-    return await _databaseService.getQuotesByTag(tag);
+    return _allQuotes.where((quote) => quote.tags.contains(tag)).toList();
   }
 
   Future<List<String>> getAllTags() async {
-    return await _databaseService.getAllTags();
+    final tagSet = <String>{};
+    for (var quote in _allQuotes) {
+      tagSet.addAll(quote.tags);
+    }
+    return tagSet.toList()..sort();
+  }
+
+  // 刷新数据，从数据库重新加载所有名言
+  Future<void> refresh() async {
+    print('QuoteProvider.refresh() called');
+
+    _isLoading = true;
+    notifyListeners();
+
+    try {
+      // 清空现有数据
+      _allQuotes.clear();
+      _filteredQuotes.clear();
+      _categories.clear();
+      _currentIndex = 0;
+
+      // 重新加载数据
+      await _loadQuotes();
+
+      print('QuoteProvider.refresh() completed successfully');
+    } catch (e) {
+      if (kDebugMode) {
+        print('Error refreshing quotes: $e');
+      }
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
   }
 }

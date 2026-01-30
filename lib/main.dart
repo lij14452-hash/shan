@@ -9,11 +9,18 @@ import 'package:sentensense/screens/login_screen.dart';
 import 'package:sentensense/screens/register_screen.dart';
 import 'package:sentensense/screens/preferences_screen.dart';
 import 'package:sentensense/screens/splash_screen.dart';
+import 'package:sentensense/screens/main_screen.dart';
 import 'package:sentensense/screens/indexeddb_test.dart';
+import 'package:sentensense/screens/card_3d_screen.dart';
+import 'package:sentensense/screens/publish_sentence_screen.dart';
 import 'package:sentensense/providers/user_provider.dart';
 import 'package:sentensense/providers/theme_provider.dart';
 import 'package:sentensense/providers/language_provider.dart';
 import 'package:sentensense/providers/quote_provider.dart';
+import 'package:sentensense/providers/weather_provider.dart';
+import 'package:sentensense/providers/weather_scene_provider.dart';
+import 'package:sentensense/providers/ai_content_provider.dart';
+import 'package:sentensense/services/quote_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -30,6 +37,13 @@ void main() async {
   final userProvider = UserProvider();
   await userProvider.initialize();
 
+  final weatherProvider = WeatherProvider();
+  await weatherProvider.initialize();
+
+  // 预加载一言缓存
+  final quoteService = QuoteService();
+  await quoteService.preloadCache();
+
   runApp(
     MultiProvider(
       providers: [
@@ -37,6 +51,9 @@ void main() async {
         ChangeNotifierProvider(create: (_) => ThemeProvider()),
         ChangeNotifierProvider(create: (_) => LanguageProvider()),
         ChangeNotifierProvider(create: (_) => QuoteProvider()),
+        ChangeNotifierProvider.value(value: weatherProvider),
+        ChangeNotifierProvider(create: (_) => WeatherSceneProvider()),
+        ChangeNotifierProvider(create: (_) => AIContentProvider()),
       ],
       child: const MyApp(),
     ),
@@ -68,11 +85,13 @@ class MyApp extends StatelessWidget {
               initialRoute: '/',
               routes: {
                 '/': (context) => const SplashScreen(),
-                '/home': (context) => const HomeScreen(),
+                '/home': (context) => const MainScreen(), // 将MainScreen设为主页
                 '/login': (context) => LoginScreen(),
                 '/register': (context) => RegisterScreen(),
                 '/preferences': (context) => const PreferencesScreen(),
                 '/simple-test': (context) => const IndexedDBTestPage(),
+                '/card-3d': (context) => const Card3DScreen(),
+                '/publish': (context) => const PublishSentenceScreen(),
               },
             );
           },

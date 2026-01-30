@@ -35,6 +35,21 @@ class Quote {
     if (tagsData is String) {
       // 从数据库读取时：逗号分隔的字符串
       if (tagsData.isEmpty) return [];
+      
+      // 检查是否是JSON字符串形式的数组（如："[\"人生\", \"现实\"]"）
+      if (tagsData.startsWith('[') && tagsData.endsWith(']')) {
+        try {
+          // 移除首尾引号，然后解析JSON数组
+          final cleanTagsData = tagsData.replaceAll('"', '');
+          final tagsList = cleanTagsData.substring(1, cleanTagsData.length - 1).split(',');
+          return tagsList.map((tag) => tag.trim()).toList();
+        } catch (e) {
+          // 解析失败，回退到逗号分割
+          return tagsData.split(',').map((tag) => tag.trim()).toList();
+        }
+      }
+      
+      // 普通逗号分隔的字符串
       return tagsData.split(',').map((tag) => tag.trim()).toList();
     } else if (tagsData is List) {
       // 从 JSON 读取时：字符串列表

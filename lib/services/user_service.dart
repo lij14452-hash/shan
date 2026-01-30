@@ -1,80 +1,67 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
-import '../types/quote_id.dart';
+import 'package:http/http.dart' as http;
+
 import '../types/user_id.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/user.dart';
-import '../models/comment.dart';
 import '../models/quote.dart';
-import '../repositories/user_repository.dart';
-import '../repositories/user_behavior_repository.dart';
-import '../repositories/comment_repository.dart';
-import '../repositories/quote_repository.dart';
-import '../services/database_service.dart';
+import '../models/comment.dart';
+import 'yan_su_ai_service.dart';
+import 'su_shi_ai_service.dart';
 
 class UserService {
   static final UserService _instance = UserService._internal();
   factory UserService() => _instance;
   UserService._internal();
 
-  final UserRepository _userRepository = DatabaseService();
-  final UserBehaviorRepository _userBehaviorRepository = DatabaseService();
-  final CommentRepository _commentRepository = DatabaseService();
-  final QuoteRepository _quoteRepository = DatabaseService();
+  // 后端API配置
+  static const String _baseUrl = 'http://47.110.236.24/api/v1';
+
+  // API端点
+  static const String _registerEndpoint = '$_baseUrl/register';
+  static const String _loginEndpoint = '$_baseUrl/login';
+  static const String _userProfileEndpoint = '$_baseUrl/users/me';
+  static const String _userPreferencesEndpoint =
+      '$_baseUrl/users/me/preferences';
+  static const String _favoritesEndpoint = '$_baseUrl/favorites';
+
   User? _currentUser;
+  String? _accessToken;
 
   // 新增：本地缓存，减少数据库查询
   UserPreferences? _cachedPreferences;
   final Set<int> _favoriteQuoteIds = {};
-  bool _isDatabaseInitialized = false;
+
+  // 言溯AI服务
+  final YanSuAIService _yanSuAIService = YanSuAIService();
+  // 苏轼AI服务
+  final SuShiAIService _suShiAIService = SuShiAIService();
 
   User? get currentUser => _currentUser;
   bool get isLoggedIn => _currentUser != null;
 
-  // 优化：只初始化一次数据库
+  // 初始化
   Future<void> init() async {
-    if (_isDatabaseInitialized) return;
-
-    // 并行执行初始化，减少等待时间
-    final prefsFuture = SharedPreferences.getInstance();
-    final dbInitFuture = _userRepository.init();
-
-    await dbInitFuture;
-    _isDatabaseInitialized = true;
-
-    // 从本地存储加载登录用户信息
+    // 从本地存储加载登录用户信息和访问令牌
     await _loadLoginUser();
-  }
-
-  // 优化：异步加载用户信息，不阻塞主线程
-  Future<void> _loadCurrentUser(int userId) async {
-    try {
-      final user = await _userRepository.getUserById(UserId.fromInt(userId));
-      if (user != null && user.isActive) {
-        _currentUser = user;
-        // 预加载常用数据到缓存
-        _preloadUserCache();
-      }
-    } catch (e) {
-      debugPrint('加载当前用户失败: $e');
-    }
   }
 
   // 新增：预加载用户缓存数据
   Future<void> _preloadUserCache() async {
-    if (_currentUser == null || _currentUser!.id == null) return;
+    if (_currentUser == null || _accessToken == null) return;
 
     // 并行加载偏好设置和收藏数据
-    final prefsFuture =
-        _userRepository.getUserPreferences(UserId.fromInt(_currentUser!.id!));
-    final favoritesFuture = _userBehaviorRepository
-        .getUserFavorites(UserId.fromInt(_currentUser!.id!));
+    final prefsFuture = _getUserPreferences();
+    final favoritesFuture = _getUserFavorites();
 
     _cachedPreferences = await prefsFuture;
 
     final favorites = await favoritesFuture;
     _favoriteQuoteIds.clear();
-    _favoriteQuoteIds.addAll(favorites.map((f) => f.quoteId));
+    _favoriteQuoteIds.addAll(favorites);
   }
 
   Future<RegistrationResult> register({
@@ -97,9 +84,6 @@ class UserService {
       if (passwordError != null)
         return RegistrationResult.failure(passwordError);
 
-      // 确保数据库初始化（只执行一次）
-      if (!_isDatabaseInitialized) await _userRepository.init();
-
       // 优化：减少调试打印，只在开发环境输出
       if (kDebugMode) {
         print('=== 注册开始 ===');
@@ -107,80 +91,86 @@ class UserService {
         print("email: '$email'");
       }
 
-      // 数据库连接检查只在非Web端且调试模式执行
-      if (!kIsWeb && kDebugMode) {
-        final isConnected = await _userRepository.isDatabaseConnected();
-        if (!isConnected) {
-          final testResult = await _userRepository.testBasicOperation();
-          if (!testResult) {
-            return RegistrationResult.failure('数据库连接失败');
+      final requestBody = {
+        'username': username,
+        'email': email,
+        'password': password,
+        'nickname': nickname ?? username,
+        'avatar': avatar ?? '',
+      };
+
+      // 发送注册请求到后端API
+      final response = await http.post(
+        Uri.parse(_registerEndpoint),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: json.encode(requestBody),
+      );
+
+      // 打印原始响应内容，便于调试
+      if (kDebugMode) {
+        print('注册请求状态码: ${response.statusCode}');
+        print('注册请求原始响应: ${response.body}');
+      }
+
+      if (response.statusCode == 200) {
+        try {
+          // 解析响应数据，使用utf8.decode处理编码
+          final responseBody = utf8.decode(response.bodyBytes);
+          final responseData = json.decode(responseBody);
+          final accessToken = responseData['access_token'];
+          final userData = responseData['user'];
+
+          // 创建用户对象
+          final savedUser = User(
+            id: userData['id'],
+            username: userData['username'],
+            email: userData['email'],
+            nickname: userData['nickname'],
+            avatar: userData['avatar'],
+            avatarColor: userData['avatar_color'],
+            createdAt: DateTime.parse(userData['created_at']),
+            updatedAt: DateTime.parse(userData['updated_at']),
+          );
+
+          // 保存访问令牌和用户信息
+          _currentUser = savedUser;
+          _accessToken = accessToken;
+          await _saveLoginUser(savedUser);
+          await _saveAccessToken(accessToken);
+
+          // 清空旧缓存，加载新用户缓存
+          _cachedPreferences = null;
+          _favoriteQuoteIds.clear();
+
+          if (kDebugMode) print('=== 注册成功 ===');
+          return RegistrationResult.success(savedUser);
+        } catch (jsonError) {
+          if (kDebugMode) {
+            print('注册响应JSON解析失败: $jsonError');
           }
+          return RegistrationResult.failure('注册响应格式错误，请检查后端服务');
+        }
+      } else {
+        try {
+          // 解析错误响应
+          final responseBody = utf8.decode(response.bodyBytes);
+          final errorData = json.decode(responseBody);
+          final errorMessage = errorData['detail'] ?? '注册失败';
+          if (kDebugMode) {
+            print('注册失败，状态码: ${response.statusCode}');
+            print('错误信息: $errorMessage');
+          }
+          return RegistrationResult.failure(errorMessage);
+        } catch (error) {
+          if (kDebugMode) {
+            print('错误响应解析失败: $error');
+            print('原始错误响应: ${response.body}');
+          }
+          return RegistrationResult.failure('服务器返回错误: ${response.statusCode}');
         }
       }
-
-      // 并行检查用户名和邮箱是否存在，减少等待时间
-      final usernameCheckFuture = _userRepository.getUserByUsername(username);
-      final emailCheckFuture = _userRepository.getUserByEmail(email);
-
-      final existingUserByUsername = await usernameCheckFuture;
-      if (existingUserByUsername != null) {
-        return RegistrationResult.failure('用户名已存在');
-      }
-
-      final existingUserByEmail = await emailCheckFuture;
-      if (existingUserByEmail != null) {
-        return RegistrationResult.failure('邮箱已被使用');
-      }
-
-      // 生成头像颜色（优化随机数生成）
-      final avatarColor = getRandomAvatarColor();
-
-      // 密码哈希处理（修复安全隐患）
-      // 实际项目中建议使用crypto库的sha256或使用专门的密码哈希库
-      // final passwordHash = sha256.convert(utf8.encode(password)).toString();
-      final passwordHash = password; // 临时占位，需替换为真实哈希
-
-      // 插入用户数据
-      final userId = await _userRepository.insertUser(
-        username: username,
-        email: email,
-        nickname: nickname,
-        avatar: avatar,
-        passwordHash: passwordHash,
-        avatarColor: avatarColor,
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-      );
-
-      final createdUser = User(
-        id: userId.asInt,
-        username: username,
-        email: email,
-        nickname: nickname,
-        avatar: avatar,
-        createdAt: DateTime.now(),
-        updatedAt: DateTime.now(),
-        isActive: true,
-        avatarColor: avatarColor,
-      );
-
-      // 并行处理偏好设置和本地存储，提升速度
-      final preferencesFuture = _insertUserPreferences(userId);
-
-      // 忽略偏好设置插入失败（不影响核心流程）
-      await preferencesFuture.catchError((e) {
-        if (kDebugMode) print('用户偏好设置失败，但用户已创建: $e');
-      });
-
-      _currentUser = createdUser;
-      // 保存注册成功的用户信息到本地存储
-      await _saveLoginUser(createdUser);
-      // 清空旧缓存，加载新用户缓存
-      _cachedPreferences = null;
-      _favoriteQuoteIds.clear();
-
-      if (kDebugMode) print('=== 注册成功 ===');
-      return RegistrationResult.success(createdUser);
     } catch (e, st) {
       if (kDebugMode) {
         print('注册过程发生未知错误: $e');
@@ -190,19 +180,61 @@ class UserService {
     }
   }
 
-  // 提取偏好设置插入逻辑，便于复用
-  Future<void> _insertUserPreferences(UserId userId) async {
-    final preferences = UserPreferences(
-      userId: userId.asInt,
-      theme: 'light',
-      language: 'zh-CN',
-      enableNotifications: true,
-      enableAnimations: true,
-      defaultCategory: '人生感悟',
-      autoPlay: false,
-      autoPlayInterval: 30,
-    );
-    await _userRepository.insertUserPreferences(preferences);
+  // 从后端获取用户偏好设置
+  Future<UserPreferences?> _getUserPreferences() async {
+    if (_accessToken == null) return null;
+
+    try {
+      final response = await http.get(
+        Uri.parse(_userPreferencesEndpoint),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final prefsData = json.decode(responseBody);
+        return UserPreferences(
+          userId: prefsData['user_id'],
+          theme: prefsData['theme'],
+          language: prefsData['language'],
+          enableNotifications: prefsData['enable_notifications'],
+          enableAnimations: prefsData['enable_animations'],
+          defaultCategory: prefsData['default_category'],
+          autoPlay: prefsData['auto_play'],
+          autoPlayInterval: prefsData['auto_play_interval'],
+        );
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取用户偏好设置失败: $e');
+    }
+    return null;
+  }
+
+  // 从后端获取用户收藏的语录ID列表
+  Future<List<int>> _getUserFavorites() async {
+    if (_accessToken == null) return [];
+
+    try {
+      final response = await http.get(
+        Uri.parse(_favoritesEndpoint),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final favoritesData = json.decode(responseBody);
+        return List<int>.from(favoritesData.map((f) => f['quote_id']));
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取用户收藏失败: $e');
+    }
+    return [];
   }
 
   // 保存登录用户信息到本地存储
@@ -214,6 +246,12 @@ class UserService {
     await prefs.setString('email', user.email);
   }
 
+  // 保存访问令牌到本地存储
+  Future<void> _saveAccessToken(String accessToken) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('access_token', accessToken);
+  }
+
   // 从本地存储加载登录用户信息
   Future<void> _loadLoginUser() async {
     final prefs = await SharedPreferences.getInstance();
@@ -221,50 +259,155 @@ class UserService {
     final userId = prefs.getInt('user_id');
     final username = prefs.getString('username');
     final email = prefs.getString('email');
+    final accessToken = prefs.getString('access_token');
 
-    if (userId != null && username != null && email != null) {
-      // 从数据库获取完整的用户信息
-      final user = await _userRepository.getUserById(UserId.fromInt(userId));
-      if (user != null) {
-        _currentUser = user;
+    if (userId != null &&
+        username != null &&
+        email != null &&
+        accessToken != null) {
+      try {
+        // 从后端API获取完整的用户信息
+        final response = await http.get(
+          Uri.parse(_userProfileEndpoint),
+          headers: {
+            'Authorization': 'Bearer $accessToken',
+            'Content-Type': 'application/json',
+          },
+        );
+
+        if (response.statusCode == 200) {
+          final responseBody = utf8.decode(response.bodyBytes);
+          final userData = json.decode(responseBody);
+          final user = User(
+            id: userData['id'],
+            username: userData['username'],
+            email: userData['email'],
+            nickname: userData['nickname'],
+            avatar: userData['avatar'],
+            avatarColor: userData['avatar_color'],
+            createdAt: DateTime.parse(userData['created_at']),
+            updatedAt: DateTime.parse(userData['updated_at']),
+          );
+
+          _currentUser = user;
+          _accessToken = accessToken;
+          // 预加载用户缓存数据
+          await _preloadUserCache();
+        } else {
+          // 后端API查询失败，清除本地存储的无效信息
+          await prefs.remove('user_id');
+          await prefs.remove('username');
+          await prefs.remove('email');
+          await prefs.remove('access_token');
+          if (kDebugMode) print('从后端加载用户信息失败，已清除本地存储');
+        }
+      } catch (e) {
+        // API请求失败，清除本地存储的无效信息
+        await prefs.remove('user_id');
+        await prefs.remove('username');
+        await prefs.remove('email');
+        await prefs.remove('access_token');
+        if (kDebugMode) print('加载用户信息失败，已清除本地存储: $e');
       }
     }
   }
 
   Future<LoginResult> login(String username, String password) async {
     try {
-      if (!_isDatabaseInitialized) await _userRepository.init();
+      // 发送登录请求到后端API
+      final response = await http.post(
+        Uri.parse(_loginEndpoint),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: {
+          'username': username,
+          'password': password,
+        },
+      );
 
-      final user = await _userRepository.authenticateUser(username, password);
-      if (user == null) {
+      // 打印原始响应内容，便于调试
+      if (kDebugMode) {
+        print('登录请求状态码: ${response.statusCode}');
+        print('登录请求原始响应: ${response.body}');
+      }
+
+      if (response.statusCode == 200) {
+        try {
+          // 解析响应数据，使用utf8.decode处理编码
+          final responseBody = utf8.decode(response.bodyBytes);
+          final responseData = json.decode(responseBody);
+          final accessToken = responseData['access_token'];
+
+          // 使用token获取用户信息
+          final userResponse = await http.get(
+            Uri.parse(_userProfileEndpoint),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'Content-Type': 'application/json',
+            },
+          );
+
+          if (userResponse.statusCode == 200) {
+            try {
+              final userResponseBody = utf8.decode(userResponse.bodyBytes);
+              final userData = json.decode(userResponseBody);
+
+              // 创建用户对象
+              final user = User(
+                id: userData['id'],
+                username: userData['username'],
+                email: userData['email'],
+                nickname: userData['nickname'],
+                avatar: userData['avatar'],
+                avatarColor: userData['avatar_color'],
+                createdAt: DateTime.parse(userData['created_at']),
+                updatedAt: DateTime.parse(userData['updated_at']),
+              );
+
+              // 保存访问令牌和用户信息
+              _currentUser = user;
+              _accessToken = accessToken;
+              await _saveLoginUser(user);
+              await _saveAccessToken(accessToken);
+
+              // 预加载用户缓存数据
+              await _preloadUserCache();
+
+              return LoginResult.success(user);
+            } catch (userJsonError) {
+              if (kDebugMode) {
+                print('用户信息JSON解析失败: $userJsonError');
+                print('原始用户信息响应: ${userResponse.body}');
+              }
+              return LoginResult.failure('用户信息格式错误');
+            }
+          } else {
+            return LoginResult.failure('获取用户信息失败');
+          }
+        } catch (jsonError) {
+          if (kDebugMode) {
+            print('登录响应JSON解析失败: $jsonError');
+          }
+          return LoginResult.failure('登录响应格式错误，请检查后端服务');
+        }
+      } else if (response.statusCode == 401) {
         return LoginResult.failure('用户名或密码错误');
+      } else {
+        try {
+          // 解析错误响应
+          final responseBody = utf8.decode(response.bodyBytes);
+          final errorData = json.decode(responseBody);
+          final errorMessage = errorData['detail'] ?? '登录失败';
+          return LoginResult.failure(errorMessage);
+        } catch (error) {
+          if (kDebugMode) {
+            print('错误响应解析失败: $error');
+            print('原始错误响应: ${response.body}');
+          }
+          return LoginResult.failure('服务器返回错误: ${response.statusCode}');
+        }
       }
-
-      if (user.id == null) {
-        return LoginResult.failure('用户ID无效');
-      }
-
-      // 并行执行更新最后登录时间和获取用户信息
-      final updateFuture =
-          _userRepository.updateUserLastLogin(UserId.fromInt(user.id!));
-      final getUserFuture =
-          _userRepository.getUserById(UserId.fromInt(user.id!));
-
-      await updateFuture;
-      final updatedUser = await getUserFuture;
-
-      if (updatedUser == null) {
-        return LoginResult.failure('用户信息获取失败');
-      }
-
-      _currentUser = updatedUser;
-      // 保存登录用户信息到本地存储
-      await _saveLoginUser(updatedUser);
-
-      // 预加载用户缓存数据
-      await _preloadUserCache();
-
-      return LoginResult.success(updatedUser);
     } catch (e, st) {
       if (kDebugMode) {
         print('登录过程发生未知错误: $e');
@@ -277,15 +420,17 @@ class UserService {
   // 修复：logout方法改为Future<void>
   Future<void> logout() async {
     _currentUser = null;
+    _accessToken = null;
     // 清空缓存
     _cachedPreferences = null;
     _favoriteQuoteIds.clear();
 
     final prefs = await SharedPreferences.getInstance();
-    // 清除所有保存的用户信息
+    // 清除所有保存的用户信息和访问令牌
     await prefs.remove('user_id');
     await prefs.remove('username');
     await prefs.remove('email');
+    await prefs.remove('access_token');
     await prefs.remove('current_user_id'); // 兼容旧版本
   }
 
@@ -318,17 +463,102 @@ class UserService {
   }
 
   Future<bool> updateProfile({String? nickname, String? avatar}) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     try {
-      final updatedUser = _currentUser!.copyWith(
-        nickname: nickname,
-        avatar: avatar,
-      );
+      // 检查是否需要上传头像文件
+      if (avatar != null && File(avatar).existsSync()) {
+        // 使用MultipartRequest上传头像文件
+        final request = http.MultipartRequest(
+          'POST',
+          Uri.parse(_userProfileEndpoint),
+        );
 
-      await _userRepository.updateUser(updatedUser);
-      _currentUser = updatedUser;
-      return true;
+        // 添加认证头
+        request.headers['Authorization'] = 'Bearer $_accessToken';
+
+        // 添加昵称字段（如果提供）
+        if (nickname != null) {
+          request.fields['nickname'] = nickname;
+        }
+
+        // 添加头像文件
+        request.files.add(await http.MultipartFile.fromPath('avatar', avatar));
+
+        // 发送请求
+        final response = await request.send();
+        final responseBody = await response.stream.bytesToString();
+
+        if (kDebugMode) {
+          print('上传头像响应状态码: ${response.statusCode}');
+          print('上传头像响应内容: $responseBody');
+        }
+
+        if (response.statusCode == 200) {
+          // 解析响应
+          final responseData = json.decode(responseBody);
+          final updatedAvatar = responseData['avatar'] ?? avatar;
+
+          // 更新本地用户信息
+          final updatedUser = _currentUser!.copyWith(
+            nickname: nickname ?? _currentUser!.nickname,
+            avatar: updatedAvatar,
+          );
+          _currentUser = updatedUser;
+
+          // 更新本地存储
+          await _saveLoginUser(updatedUser);
+
+          return true;
+        } else {
+          if (kDebugMode) {
+            print('更新用户资料失败: ${response.statusCode}');
+            print('响应内容: $responseBody');
+          }
+          return false;
+        }
+      } else {
+        // 普通JSON更新（用于昵称或网络头像URL）
+        final updateData = {
+          if (nickname != null) 'nickname': nickname,
+          if (avatar != null) 'avatar': avatar,
+        };
+
+        // 发送更新请求到后端API
+        final response = await http.put(
+          Uri.parse(_userProfileEndpoint),
+          headers: {
+            'Authorization': 'Bearer $_accessToken',
+            'Content-Type': 'application/json',
+          },
+          body: json.encode(updateData),
+        );
+
+        if (kDebugMode) {
+          print('更新资料响应状态码: ${response.statusCode}');
+          print('更新资料响应内容: ${response.body}');
+        }
+
+        if (response.statusCode == 200) {
+          // 更新本地用户信息
+          final updatedUser = _currentUser!.copyWith(
+            nickname: nickname ?? _currentUser!.nickname,
+            avatar: avatar ?? _currentUser!.avatar,
+          );
+          _currentUser = updatedUser;
+
+          // 更新本地存储
+          await _saveLoginUser(updatedUser);
+
+          return true;
+        } else {
+          if (kDebugMode) {
+            print('更新用户资料失败: ${response.statusCode}');
+            print('响应内容: ${response.body}');
+          }
+          return false;
+        }
+      }
     } catch (e) {
       if (kDebugMode) print('更新用户资料失败: $e');
       return false;
@@ -337,28 +567,53 @@ class UserService {
 
   // 优化：优先返回缓存的偏好设置
   Future<UserPreferences?> getUserPreferences() async {
-    if (_currentUser == null || _currentUser!.id == null) return null;
+    if (_currentUser == null || _accessToken == null) return null;
 
     // 有缓存直接返回
     if (_cachedPreferences != null) return _cachedPreferences;
 
-    // 无缓存则查询并更新缓存
-    final prefs = await _userRepository
-        .getUserPreferences(UserId.fromInt(_currentUser!.id!));
+    // 无缓存则从后端API查询并更新缓存
+    final prefs = await _getUserPreferences();
     _cachedPreferences = prefs;
     return prefs;
   }
 
   Future<bool> updateUserPreferences(UserPreferences preferences) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     try {
       final updatedPreferences =
           preferences.copyWith(userId: _currentUser!.id!);
-      await _userRepository.updateUserPreferences(updatedPreferences);
-      // 更新缓存
-      _cachedPreferences = updatedPreferences;
-      return true;
+
+      // 发送更新请求到后端API
+      final response = await http.put(
+        Uri.parse(_userPreferencesEndpoint),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'theme': updatedPreferences.theme,
+          'language': updatedPreferences.language,
+          'enable_notifications': updatedPreferences.enableNotifications,
+          'enable_animations': updatedPreferences.enableAnimations,
+          'default_category': updatedPreferences.defaultCategory,
+          'auto_play': updatedPreferences.autoPlay,
+          'auto_play_interval': updatedPreferences.autoPlayInterval,
+        }),
+      );
+
+      if (response.statusCode == 200) {
+        // 更新缓存
+        _cachedPreferences = updatedPreferences;
+        return true;
+      } else {
+        if (kDebugMode) {
+          print('更新用户偏好失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
       if (kDebugMode) print('更新用户偏好失败: $e');
       return false;
@@ -366,7 +621,7 @@ class UserService {
   }
 
   Future<bool> addFavorite(int quoteId) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     try {
       // 先更新缓存，提升响应速度
@@ -374,15 +629,28 @@ class UserService {
         _favoriteQuoteIds.add(quoteId);
       }
 
-      final favorite = UserFavorite(
-        userId: _currentUser!.id!,
-        quoteId: quoteId,
-        createdAt: DateTime.now(),
+      // 发送添加收藏请求到后端API
+      final response = await http.post(
+        Uri.parse('$_favoritesEndpoint/$quoteId'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
       );
-      await _userBehaviorRepository.addUserFavorite(favorite);
-      return true;
+
+      if (response.statusCode == 200) {
+        return true;
+      } else {
+        // API失败回滚缓存
+        _favoriteQuoteIds.remove(quoteId);
+        if (kDebugMode) {
+          print('添加收藏失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
-      // 数据库失败回滚缓存
+      // 网络失败回滚缓存
       _favoriteQuoteIds.remove(quoteId);
       if (kDebugMode) print('添加收藏失败: $e');
       return false;
@@ -390,7 +658,7 @@ class UserService {
   }
 
   Future<bool> removeFavorite(int quoteId) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     try {
       // 先更新缓存
@@ -398,96 +666,174 @@ class UserService {
         _favoriteQuoteIds.remove(quoteId);
       }
 
-      await _userBehaviorRepository.removeUserFavorite(
-          UserId.fromInt(_currentUser!.id!), QuoteId.fromInt(quoteId));
-      return true;
+      // 发送移除收藏请求到后端API
+      final response = await http.delete(
+        Uri.parse('$_favoritesEndpoint/$quoteId'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        return true;
+      } else {
+        // API失败回滚缓存
+        _favoriteQuoteIds.add(quoteId);
+        if (kDebugMode) {
+          print('移除收藏失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
-      // 数据库失败回滚缓存
+      // 网络失败回滚缓存
       _favoriteQuoteIds.add(quoteId);
       if (kDebugMode) print('移除收藏失败: $e');
       return false;
     }
   }
 
-  // 优化：优先从缓存判断收藏状态，无需查询数据库
+  // 优化：优先从缓存判断收藏状态，无需查询API
   Future<bool> isFavorite(int quoteId) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     // 缓存存在直接返回
     if (_favoriteQuoteIds.contains(quoteId)) return true;
     if (_favoriteQuoteIds.isNotEmpty) return false;
 
-    // 缓存为空时查询数据库并更新缓存
-    final isFav = await _userBehaviorRepository.isQuoteFavorite(
-        UserId.fromInt(_currentUser!.id!), QuoteId.fromInt(quoteId));
-    if (isFav) {
-      _favoriteQuoteIds.add(quoteId);
+    // 缓存为空时查询后端API并更新缓存
+    try {
+      final response = await http.get(
+        Uri.parse('$_favoritesEndpoint/check/$quoteId'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      final isFav = response.statusCode == 200;
+      if (isFav) {
+        _favoriteQuoteIds.add(quoteId);
+      }
+      return isFav;
+    } catch (e) {
+      if (kDebugMode) print('检查收藏状态失败: $e');
+      return false;
     }
-    return isFav;
   }
 
   Future<List<UserFavorite>> getUserFavorites() async {
-    if (_currentUser == null || _currentUser!.id == null) return [];
+    if (_currentUser == null || _accessToken == null) return [];
 
-    // 如果缓存有数据，从数据库查询后更新缓存
-    final favorites = await _userBehaviorRepository
-        .getUserFavorites(UserId.fromInt(_currentUser!.id!));
-    _favoriteQuoteIds.addAll(favorites.map((f) => f.quoteId));
+    try {
+      // 从后端API获取收藏的语录ID列表
+      final response = await http.get(
+        Uri.parse(_favoritesEndpoint),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
 
-    return favorites;
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final favoritesData = json.decode(responseBody);
+        final favoriteQuoteIds =
+            List<int>.from(favoritesData.map((f) => f['quote_id']));
+
+        // 更新本地缓存
+        _favoriteQuoteIds.clear();
+        _favoriteQuoteIds.addAll(favoriteQuoteIds);
+
+        // 返回模拟的UserFavorite对象以保持兼容性
+        return favoriteQuoteIds
+            .map((quoteId) => UserFavorite(
+                userId: _currentUser!.id!,
+                quoteId: quoteId,
+                createdAt: DateTime.now()))
+            .toList();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取用户收藏失败: $e');
+    }
+    return [];
   }
 
   // 获取用户收藏的完整名言列表
   Future<List<Quote>> getFavoriteQuotes() async {
-    if (_currentUser == null || _currentUser!.id == null) return [];
+    if (_currentUser == null || _accessToken == null) return [];
 
     try {
-      // 先获取所有收藏记录
-      final favorites = await _userBehaviorRepository
-          .getUserFavorites(UserId.fromInt(_currentUser!.id!));
+      // 1. 先获取收藏的quote_id列表
+      final favoritesResponse = await http.get(
+        Uri.parse(_favoritesEndpoint),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
 
-      // 如果没有收藏，直接返回空列表
-      if (favorites.isEmpty) return [];
+      if (favoritesResponse.statusCode == 200) {
+        // 关键：先用 utf8 解码 response.bodyBytes
+        final responseBody = utf8.decode(favoritesResponse.bodyBytes);
+        final favoritesData = json.decode(responseBody);
+        final favoriteQuoteIds =
+            List<int>.from(favoritesData.map((f) => f['quote_id']));
 
-      // 根据收藏的quoteId获取完整的名言信息
-      final quoteIds = favorites.map((fav) => fav.quoteId).toList();
-      final quotes = <Quote>[];
+        // 2. 逐个获取完整的名言信息
+        final List<Quote> quotes = [];
+        for (final quoteId in favoriteQuoteIds) {
+          final quoteResponse = await http.get(
+            Uri.parse('$_baseUrl/quotes/$quoteId'),
+            headers: {
+              'Authorization': 'Bearer $_accessToken',
+              'Content-Type': 'application/json',
+            },
+          );
 
-      // 遍历获取每个名言的完整信息
-      for (final quoteId in quoteIds) {
-        final quote =
-            await _quoteRepository.getQuoteById(QuoteId.fromInt(quoteId));
-        if (quote != null) {
-          quotes.add(quote);
+          if (quoteResponse.statusCode == 200) {
+            // 关键：先用 utf8 解码 response.bodyBytes
+            final responseBody = utf8.decode(quoteResponse.bodyBytes);
+            final quoteData = json.decode(responseBody);
+            quotes.add(Quote.fromJson(quoteData));
+          }
         }
+
+        return quotes;
       }
-
-      // 按收藏时间排序（最新的在前面）
-      quotes.sort((a, b) {
-        final aFav = favorites.firstWhere((fav) => fav.quoteId == a.id);
-        final bFav = favorites.firstWhere((fav) => fav.quoteId == b.id);
-        return bFav.createdAt.compareTo(aFav.createdAt);
-      });
-
-      return quotes;
     } catch (e) {
       if (kDebugMode) print('获取收藏名言失败: $e');
-      return [];
     }
+    return [];
   }
 
   Future<bool> addReadingHistory(int quoteId, int readingDuration) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     try {
-      final history = UserReadingHistory(
-        userId: _currentUser!.id!,
-        quoteId: quoteId,
-        readAt: DateTime.now(),
-        readingDuration: readingDuration,
+      // 发送添加阅读历史请求到后端API
+      final response = await http.post(
+        Uri.parse('$_baseUrl/reading-history'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'quote_id': quoteId,
+          'reading_duration': readingDuration,
+        }),
       );
-      await _userBehaviorRepository.addReadingHistory(history);
-      return true;
+
+      if (response.statusCode == 200) {
+        return true;
+      } else {
+        if (kDebugMode) {
+          print('添加阅读历史失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
       if (kDebugMode) print('添加阅读历史失败: $e');
       return false;
@@ -495,80 +841,291 @@ class UserService {
   }
 
   Future<List<UserReadingHistory>> getReadingHistory({int? limit}) async {
-    if (_currentUser == null || _currentUser!.id == null) return [];
-    return await _userBehaviorRepository.getUserReadingHistory(
-        UserId.fromInt(_currentUser!.id!),
-        limit: limit ?? 20);
+    if (_currentUser == null || _accessToken == null) return [];
+
+    try {
+      // 发送获取阅读历史请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/reading-history?limit=${limit ?? 20}'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final historyData = json.decode(responseBody);
+        return historyData
+            .map((hData) => UserReadingHistory.fromJson(hData))
+            .toList()
+            .cast<UserReadingHistory>();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取阅读历史失败: $e');
+    }
+    return [];
   }
 
   Future<UserReadingStats> getUserReadingStats() async {
-    if (_currentUser == null || _currentUser!.id == null) {
+    if (_currentUser == null || _accessToken == null) {
       return UserReadingStats(totalReadingTime: 0, totalReadingCount: 0);
     }
 
-    // 并行查询统计数据
-    final totalTimeFuture = _userBehaviorRepository
-        .getUserTotalReadingTime(UserId.fromInt(_currentUser!.id!));
-    final totalCountFuture = _userBehaviorRepository
-        .getUserReadingCount(UserId.fromInt(_currentUser!.id!));
+    try {
+      // 发送获取阅读统计请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/reading-stats'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
 
-    return UserReadingStats(
-      totalReadingTime: await totalTimeFuture,
-      totalReadingCount: await totalCountFuture,
-    );
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final statsData = json.decode(responseBody);
+        return UserReadingStats(
+          totalReadingTime: statsData['total_reading_time'],
+          totalReadingCount: statsData['total_reading_count'],
+        );
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取阅读统计失败: $e');
+    }
+    return UserReadingStats(totalReadingTime: 0, totalReadingCount: 0);
   }
 
   String getRandomAvatarColor() {
     final colors = [
-      'FF6B6B',
-      '4ECDC4',
-      '45B7D1',
-      '96CEB4',
-      'FFEAA7',
-      'DDA0DD',
-      '98D8C8',
-      'F7DC6F',
-      'BB8FCE',
-      '85C1E9'
+      '#FF6B6B',
+      '#4ECDC4',
+      '#45B7D1',
+      '#96CEB4',
+      '#FFEAA7',
+      '#DDA0DD',
+      '#98D8C8',
+      '#F7DC6F',
+      '#BB8FCE',
+      '#85C1E9'
     ];
     return colors[Random().nextInt(colors.length)];
   }
 
   // ===== 角色评价相关方法 =====
   Future<List<CharacterComment>> getCharacterComments(int quoteId) async {
-    return await _commentRepository.getCharacterComments(quoteId);
+    try {
+      // 发送获取角色评价请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/character-comments/$quoteId'),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        // 关键：先用 utf8 解码 response.bodyBytes
+        final responseBody = utf8.decode(response.bodyBytes);
+        final commentsData = json.decode(responseBody);
+        return commentsData
+            .map((cData) => CharacterComment.fromJson(cData))
+            .toList()
+            .cast<CharacterComment>();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取角色评价失败: $e');
+    }
+    return [];
   }
 
   // 这些方法可能只在管理员端使用
   Future<void> addCharacterComment(CharacterComment comment) async {
-    await _commentRepository.addCharacterComment(comment);
+    if (_accessToken == null) return;
+
+    try {
+      // 发送添加角色评价请求到后端API
+      await http.post(
+        Uri.parse('$_baseUrl/character-comments'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'quote_id': comment.quoteId,
+          'content': comment.content,
+        }),
+      );
+    } catch (e) {
+      if (kDebugMode) print('添加角色评价失败: $e');
+    }
   }
 
   Future<void> deleteCharacterComment(int commentId) async {
-    await _commentRepository.deleteCharacterComment(commentId);
+    if (_accessToken == null) return;
+
+    try {
+      // 发送删除角色评价请求到后端API
+      await http.delete(
+        Uri.parse('$_baseUrl/character-comments/$commentId'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+    } catch (e) {
+      if (kDebugMode) print('删除角色评价失败: $e');
+    }
   }
 
   // ===== 用户评论相关方法 =====
   Future<List<UserComment>> getUserComments(int quoteId) async {
-    return await _commentRepository.getUserComments(quoteId);
+    try {
+      // 发送获取用户评论请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/comments/$quoteId'),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        // 关键：先用 utf8 解码 response.bodyBytes
+        final responseBody = utf8.decode(response.bodyBytes);
+        final commentsData = json.decode(responseBody);
+        return commentsData
+            .map((cData) => UserComment.fromJson(cData))
+            .toList()
+            .cast<UserComment>();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取用户评论失败: $e');
+    }
+    return [];
+  }
+
+  // 获取当前用户的评论列表
+  Future<List<UserComment>> getMyComments() async {
+    if (_currentUser == null || _accessToken == null) return [];
+
+    try {
+      // 发送获取当前用户评论请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/comments/my'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final commentsData = json.decode(responseBody);
+        return commentsData
+            .map((cData) => UserComment.fromJson(cData))
+            .toList()
+            .cast<UserComment>();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取我的评论失败: $e');
+    }
+    return [];
+  }
+
+  // 获取当前用户收到的回复列表
+  Future<List<UserComment>> getReceivedReplies() async {
+    if (_currentUser == null || _accessToken == null) return [];
+
+    try {
+      // 发送获取当前用户收到的回复请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/comments/replies'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final repliesData = json.decode(responseBody);
+        return repliesData
+            .map((rData) => UserComment.fromJson(rData))
+            .toList()
+            .cast<UserComment>();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取收到的回复失败: $e');
+    }
+    return [];
   }
 
   Future<List<UserComment>> getReplies(int commentId) async {
-    return await _commentRepository.getReplies(commentId);
+    try {
+      // 发送获取回复请求到后端API
+      final response = await http.get(
+        Uri.parse('$_baseUrl/comments/replies/$commentId'),
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        final responseBody = utf8.decode(response.bodyBytes);
+        final repliesData = json.decode(responseBody);
+        return repliesData
+            .map((rData) => UserComment.fromJson(rData))
+            .toList()
+            .cast<UserComment>();
+      }
+    } catch (e) {
+      if (kDebugMode) print('获取回复失败: $e');
+    }
+    return [];
   }
 
   Future<bool> addUserComment(int quoteId, String content) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) {
+      if (kDebugMode) print('添加评论失败: 用户未登录');
+      return false;
+    }
 
     try {
-      final comment = UserComment(
-        quoteId: quoteId,
-        userId: _currentUser!.id!,
-        content: content,
-        createdAt: DateTime.now(),
+      // 打印调试信息
+      if (kDebugMode) {
+        print('=== 添加评论开始 ===');
+        print('quoteId: $quoteId');
+        print('content: $content');
+        print('API URL: $_baseUrl/comments');
+      }
+
+      // 发送添加评论请求到后端API
+      final response = await http.post(
+        Uri.parse('$_baseUrl/comments'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'quote_id': quoteId,
+          'content': content,
+        }),
       );
-      await _commentRepository.addUserComment(comment);
-      return true;
+
+      // 打印响应信息
+      if (kDebugMode) {
+        print('添加评论响应状态码: ${response.statusCode}');
+        print('添加评论响应内容: ${response.body}');
+      }
+
+      if (response.statusCode == 200) {
+        return true;
+      } else {
+        if (kDebugMode) {
+          print('添加评论失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
       if (kDebugMode) print('添加评论失败: $e');
       return false;
@@ -577,28 +1134,142 @@ class UserService {
 
   Future<bool> addReply(
       int parentCommentId, int quoteId, String content) async {
-    if (_currentUser == null || _currentUser!.id == null) return false;
+    if (_currentUser == null || _accessToken == null) return false;
 
     try {
-      final reply = UserComment(
-        quoteId: quoteId,
-        userId: _currentUser!.id!,
-        content: content,
-        parentId: parentCommentId,
-        createdAt: DateTime.now(),
+      // 发送添加回复请求到后端API
+      final response = await http.post(
+        Uri.parse('$_baseUrl/comments'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+        body: json.encode({
+          'quote_id': quoteId,
+          'content': content,
+          'parent_id': parentCommentId,
+        }),
       );
-      await _commentRepository.addUserComment(reply);
-      return true;
+
+      if (response.statusCode == 200) {
+        return true;
+      } else {
+        if (kDebugMode) {
+          print('添加回复失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
       if (kDebugMode) print('添加回复失败: $e');
       return false;
     }
   }
 
-  Future<bool> deleteUserComment(int commentId) async {
+  // ===== 言溯AI相关方法 =====
+  /// 调用言溯AI生成回答
+  Future<Map<String, dynamic>?> chatWithYanSu(String text) async {
+    if (_currentUser == null || _accessToken == null) return null;
+
     try {
-      await _commentRepository.deleteUserComment(commentId);
-      return true;
+      final result = await _yanSuAIService.chat(text, _accessToken!);
+      return result;
+    } catch (e) {
+      if (kDebugMode) print('言溯AI聊天失败: $e');
+    }
+    return null;
+  }
+
+  /// 获取言溯AI示例问答
+  Future<List<Map<String, dynamic>>?> getYanSuExamples() async {
+    try {
+      final examples = await _yanSuAIService.getExamples();
+      return examples;
+    } catch (e) {
+      if (kDebugMode) print('获取言溯AI示例失败: $e');
+    }
+    return null;
+  }
+
+  /// 生成言溯AI回答（简化版本，仅返回文本）
+  Future<String> generateYanSuAnswer(String message) async {
+    try {
+      // 使用 YanSuAIService 调用 DeepSeek API
+      final result = await _yanSuAIService.chat(message, _accessToken ?? '');
+      if (result != null && result.containsKey('answer')) {
+        return result['answer'].toString();
+      } else {
+        throw Exception('生成回答失败');
+      }
+    } catch (e) {
+      print('连接言溯AI失败: $e');
+      return "连接失败，请检查模型状态。";
+    }
+  }
+
+  // ===== 苏轼AI相关方法 =====
+  /// 调用苏轼AI生成回答
+  Future<Map<String, dynamic>?> chatWithSuShi(String text) async {
+    if (_currentUser == null || _accessToken == null) return null;
+
+    try {
+      final result = await _suShiAIService.chat(text, _accessToken!);
+      return result;
+    } catch (e) {
+      if (kDebugMode) print('苏轼AI聊天失败: $e');
+    }
+    return null;
+  }
+
+  /// 获取苏轼AI示例问答
+  Future<List<Map<String, dynamic>>?> getSuShiExamples() async {
+    try {
+      final examples = await _suShiAIService.getExamples();
+      return examples;
+    } catch (e) {
+      if (kDebugMode) print('获取苏轼AI示例失败: $e');
+    }
+    return null;
+  }
+
+  /// 生成苏轼AI回答（简化版本，仅返回文本）
+  Future<String> generateSuShiAnswer(String message) async {
+    try {
+      // 使用 SuShiAIService 调用 DeepSeek API
+      final result = await _suShiAIService.chat(message, _accessToken ?? '');
+      if (result != null && result.containsKey('result')) {
+        return result['result'].toString();
+      } else {
+        throw Exception('生成回答失败');
+      }
+    } catch (e) {
+      print('连接苏轼AI失败: $e');
+      return "今日风大，老夫有些倦了，改日再与君细谈。";
+    }
+  }
+
+  Future<bool> deleteUserComment(int commentId) async {
+    if (_currentUser == null || _accessToken == null) return false;
+
+    try {
+      // 发送删除评论请求到后端API
+      final response = await http.delete(
+        Uri.parse('$_baseUrl/comments/$commentId'),
+        headers: {
+          'Authorization': 'Bearer $_accessToken',
+          'Content-Type': 'application/json',
+        },
+      );
+
+      if (response.statusCode == 200) {
+        return true;
+      } else {
+        if (kDebugMode) {
+          print('删除评论失败: ${response.statusCode}');
+          print('响应内容: ${response.body}');
+        }
+        return false;
+      }
     } catch (e) {
       if (kDebugMode) print('删除评论失败: $e');
       return false;

@@ -60,11 +60,17 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
       return const Center(child: Text('无法加载偏好设置'));
     }
 
+    final user = context.watch<UserProvider>().currentUser;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // 用户资料设置
+          _buildSectionHeader('profile'),
+          _buildProfileSection(user),
+          const SizedBox(height: 24),
+
           // 外观设置
           _buildSectionHeader('theme'),
           _buildThemePreference(),
@@ -446,6 +452,213 @@ class _PreferencesScreenState extends State<PreferencesScreen> {
         return languageProvider.getText('category_literature');
       default:
         return category;
+    }
+  }
+
+  Widget _buildProfileSection(User? user) {
+    if (user == null) {
+      return const SizedBox();
+    }
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          children: [
+            // 用户头像
+            Center(
+              child: Stack(
+                children: [
+                  CircleAvatar(
+                    radius: 60,
+                    backgroundColor: user.avatarColor.isNotEmpty
+                        ? Color(
+                            int.parse(user.avatarColor.replaceAll('#', '0xFF')))
+                        : Colors.blue,
+                    backgroundImage: user.avatar != null &&
+                            user.avatar!.isNotEmpty
+                        ? NetworkImage(
+                            '${user.avatar!}?t=${DateTime.now().millisecondsSinceEpoch}')
+                        : null,
+                    child: user.avatar == null || user.avatar!.isEmpty
+                        ? Text(
+                            user.initials,
+                            style: const TextStyle(
+                                fontSize: 36, color: Colors.white),
+                          )
+                        : null,
+                  ),
+                  Positioned(
+                    bottom: 0,
+                    right: 0,
+                    child: IconButton(
+                      icon: const Icon(Icons.edit, color: Colors.white),
+                      onPressed: () => _showEditAvatarDialog(),
+                      style: IconButton.styleFrom(
+                        backgroundColor: Theme.of(context).colorScheme.primary,
+                        shape: const CircleBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // 昵称编辑
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(
+                  user.displayName,
+                  style: const TextStyle(
+                      fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: () => _showEditNicknameDialog(user),
+                  child: Consumer<LanguageProvider>(
+                    builder: (context, languageProvider, child) {
+                      return Text(languageProvider.getText('edit_nickname'));
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showEditNicknameDialog(User user) async {
+    final TextEditingController nicknameController =
+        TextEditingController(text: user.nickname);
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Consumer<LanguageProvider>(
+          builder: (context, languageProvider, child) {
+            return Text(languageProvider.getText('edit_nickname'));
+          },
+        ),
+        content: TextField(
+          controller: nicknameController,
+          decoration: InputDecoration(
+            labelText: context.read<LanguageProvider>().getText('nickname'),
+            hintText:
+                context.read<LanguageProvider>().getText('enter_nickname'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Consumer<LanguageProvider>(
+              builder: (context, languageProvider, child) {
+                return Text(languageProvider.getText('cancel'));
+              },
+            ),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, nicknameController.text.trim()),
+            child: Consumer<LanguageProvider>(
+              builder: (context, languageProvider, child) {
+                return Text(languageProvider.getText('save'));
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (result != null && result != user.nickname) {
+      final userProvider = context.read<UserProvider>();
+      final success = await userProvider.updateProfile(nickname: result);
+
+      if (success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                context.read<LanguageProvider>().getText('nickname_updated')),
+            backgroundColor: Colors.green,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content:
+                Text(context.read<LanguageProvider>().getText('update_failed')),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _showEditAvatarDialog() async {
+    final TextEditingController avatarController = TextEditingController();
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Consumer<LanguageProvider>(
+          builder: (context, languageProvider, child) {
+            return Text(languageProvider.getText('edit_avatar'));
+          },
+        ),
+        content: TextField(
+          controller: avatarController,
+          decoration: InputDecoration(
+            labelText: context.read<LanguageProvider>().getText('avatar_url'),
+            hintText:
+                context.read<LanguageProvider>().getText('enter_avatar_url'),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Consumer<LanguageProvider>(
+              builder: (context, languageProvider, child) {
+                return Text(languageProvider.getText('cancel'));
+              },
+            ),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, avatarController.text.trim()),
+            child: Consumer<LanguageProvider>(
+              builder: (context, languageProvider, child) {
+                return Text(languageProvider.getText('save'));
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (result != null) {
+      final userProvider = context.read<UserProvider>();
+      final success = await userProvider.updateProfile(avatar: result);
+
+      if (success) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                context.read<LanguageProvider>().getText('avatar_updated')),
+            backgroundColor: Colors.green,
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content:
+                Text(context.read<LanguageProvider>().getText('update_failed')),
+            backgroundColor: Colors.red,
+          ),
+        );
+      }
     }
   }
 }

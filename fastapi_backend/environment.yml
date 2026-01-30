@@ -1,0 +1,16 @@
+name: sentensense-api
+dependencies:
+  - python=3.12
+  - pip
+  - fastapi
+  - uvicorn
+  - sqlalchemy
+  - python-dotenv
+  - passlib
+  - bcrypt
+  - python-jose
+  - cryptography
+  - pip:
+    - pydantic-settings
+    - python-multipart
+    - pymysql

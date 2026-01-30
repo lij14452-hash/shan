@@ -10,6 +10,7 @@ class UserProvider with ChangeNotifier {
   bool _isLoading = false;
   String? _error;
   Set<int> _favoriteQuoteIds = <int>{};
+  int _unreadReplyCount = 0;
 
   User? get currentUser => _currentUser;
   bool get isLoggedIn => _currentUser != null;
@@ -18,16 +19,21 @@ class UserProvider with ChangeNotifier {
 
   // 初始化用户状态
   Future<void> initialize() async {
-    await _userService.init();
-    _currentUser = _userService.currentUser;
+    _setLoading(true);
+    try {
+      await _userService.init();
+      _currentUser = _userService.currentUser;
 
-    // 加载用户收藏列表到本地缓存
-    if (_currentUser != null) {
-      final favorites = await _userService.getUserFavorites();
-      _favoriteQuoteIds = favorites.map((fav) => fav.quoteId).toSet();
+      // 加载用户收藏列表到本地缓存
+      if (_currentUser != null) {
+        final favorites = await _userService.getUserFavorites();
+        _favoriteQuoteIds = favorites.map((fav) => fav.quoteId).toSet();
+      }
+    } catch (e) {
+      if (kDebugMode) print('初始化用户状态失败: $e');
+    } finally {
+      _setLoading(false);
     }
-
-    notifyListeners();
   }
 
   // 用户注册
@@ -118,6 +124,8 @@ class UserProvider with ChangeNotifier {
       );
 
       if (success) {
+        // 确保当前用户对象也被更新
+        _currentUser = _userService.currentUser;
         _setLoading(false);
         notifyListeners();
         return true;
@@ -236,6 +244,8 @@ class UserProvider with ChangeNotifier {
         await addFavorite(quoteId);
       }
 
+      // 再次通知监听器，确保所有页面都能同步更新
+      notifyListeners();
       return !isFav;
     } catch (e) {
       // 如果数据库操作失败，回滚本地缓存
@@ -264,7 +274,16 @@ class UserProvider with ChangeNotifier {
   // 获取用户收藏的完整名言列表
   Future<List<Quote>> getFavoriteQuotes() async {
     try {
-      return await _userService.getFavoriteQuotes();
+      final quotes = await _userService.getFavoriteQuotes();
+
+      // 更新本地缓存，确保数据同步
+      if (quotes.isNotEmpty) {
+        _favoriteQuoteIds.clear();
+        _favoriteQuoteIds.addAll(quotes.map((quote) => quote.id!));
+        notifyListeners();
+      }
+
+      return quotes;
     } catch (e) {
       _setError('获取收藏名言失败: $e');
       return [];
@@ -309,6 +328,104 @@ class UserProvider with ChangeNotifier {
     return _userService.getRandomAvatarColor();
   }
 
+  // 获取当前用户的评论列表
+  Future<List<dynamic>> getMyComments() async {
+    _setLoading(true);
+    _clearError();
+
+    try {
+      final comments = await _userService.getMyComments();
+      _setLoading(false);
+      return comments;
+    } catch (e) {
+      _setError('获取评论列表失败: $e');
+      _setLoading(false);
+      return [];
+    }
+  }
+
+  // 获取当前用户收到的回复列表
+  Future<List<dynamic>> getReceivedReplies() async {
+    _setLoading(true);
+    _clearError();
+
+    try {
+      final replies = await _userService.getReceivedReplies();
+      _setLoading(false);
+      return replies;
+    } catch (e) {
+      _setError('获取回复列表失败: $e');
+      _setLoading(false);
+      return [];
+    }
+  }
+
+  // ===== 言溯AI相关方法 =====
+  /// 调用言溯AI生成回答
+  Future<Map<String, dynamic>?> chatWithYanSu(String text) async {
+    _setLoading(true);
+    _clearError();
+
+    try {
+      final result = await _userService.chatWithYanSu(text);
+      _setLoading(false);
+      return result;
+    } catch (e) {
+      _setError('言溯AI聊天失败: $e');
+      _setLoading(false);
+      return null;
+    }
+  }
+
+  /// 获取言溯AI示例问答
+  Future<List<Map<String, dynamic>>?> getYanSuExamples() async {
+    _setLoading(true);
+    _clearError();
+
+    try {
+      final examples = await _userService.getYanSuExamples();
+      _setLoading(false);
+      return examples;
+    } catch (e) {
+      _setError('获取言溯AI示例失败: $e');
+      _setLoading(false);
+      return null;
+    }
+  }
+
+  // ===== 苏轼AI相关方法 =====
+  /// 调用苏轼AI生成回答
+  Future<Map<String, dynamic>?> chatWithSuShi(String text) async {
+    _setLoading(true);
+    _clearError();
+
+    try {
+      final result = await _userService.chatWithSuShi(text);
+      _setLoading(false);
+      return result;
+    } catch (e) {
+      _setError('苏轼AI聊天失败: $e');
+      _setLoading(false);
+      return null;
+    }
+  }
+
+  /// 获取苏轼AI示例问答
+  Future<List<Map<String, dynamic>>?> getSuShiExamples() async {
+    _setLoading(true);
+    _clearError();
+
+    try {
+      final examples = await _userService.getSuShiExamples();
+      _setLoading(false);
+      return examples;
+    } catch (e) {
+      _setError('获取苏轼AI示例失败: $e');
+      _setLoading(false);
+      return null;
+    }
+  }
+
   // 验证方法
   String? validateUsername(String username) {
     return _userService.validateUsername(username);
@@ -329,6 +446,7 @@ class UserProvider with ChangeNotifier {
   // 私有方法
   void _setLoading(bool loading) {
     _isLoading = loading;
+    notifyListeners();
   }
 
   void _setError(String error) {

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:sentensense/services/database_service.dart';
 import 'package:sentensense/services/migration_service.dart';
 import 'package:sentensense/services/user_service.dart';
+import 'package:sentensense/services/data_import_service.dart';
 import '../providers/theme_provider.dart';
 import '../providers/language_provider.dart';
 import '../providers/user_provider.dart';
@@ -38,6 +39,13 @@ class _SplashScreenState extends State<SplashScreen> {
       setState(() => _status = 'Checking data...');
 
       MigrationService();
+
+      // 检查是否需要导入数据
+      final importService = DataImportService();
+      if (await importService.needImport()) {
+        setState(() => _status = 'Importing data...');
+        await importService.importDataFromBackend();
+      }
 
       setState(() => _status = 'Loading user...');
 

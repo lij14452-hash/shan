@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>实时数据监控</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .status {
+            padding: 10px;
+            margin: 10px 0;
+            border-radius: 5px;
+        }
+        .status.connected {
+            background-color: #d4edda;
+            color: #155724;
+        }
+        .status.disconnected {
+            background-color: #f8d7da;
+            color: #721c24;
+        }
+        .message {
+            padding: 8px;
+            margin: 5px 0;
+            background-color: #f8f9fa;
+            border-left: 3px solid #007bff;
+        }
+        #quotesList {
+            margin-top: 20px;
+        }
+        .quote {
+            padding: 10px;
+            margin: 10px 0;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+        }
+        .quote .text {
+            font-style: italic;
+            margin-bottom: 5px;
+        }
+        .quote .author {
+            font-weight: bold;
+            text-align: right;
+        }
+    </style>
+</head>
+<body>
+    <h1>实时数据监控</h1>
+    
+    <div class="status" id="status">连接状态: 未连接</div>
+    <div id="lastUpdate">最后更新: 无</div>
+    
+    <h2>监控设置</h2>
+    <select id="tableSelect">
+        <option value="quotes">名言表 (quotes)</option>
+        <option value="comments">评论表 (comments)</option>
+    </select>
+    <button onclick="connectToSelectedTable()">连接</button>
+    
+    <h2>消息记录</h2>
+    <div id="messages"></div>
+    
+    <h2>名言列表</h2>
+    <div id="quotesList">加载中...</div>
+
+    <script>
+        let ws = null;
+        let reconnectInterval = null;
+        let currentTableName = null;
+        
+        function connectWebSocket(tableName) {
+            // 关闭现有连接
+            if (ws) {
+                ws.close();
+            }
+            
+            currentTableName = tableName;
+            const wsUrl = `ws://localhost:8001/api/v1/ws/heartbeat/${tableName}`;
+            ws = new WebSocket(wsUrl);
+            
+            console.log(`正在连接到: ${wsUrl}`);
+            document.getElementById('status').textContent = '连接状态: 连接中...';
+            document.getElementById('status').className = 'status';
+            
+            ws.onopen = () => {
+                console.log('WebSocket 连接成功');
+                document.getElementById('status').textContent = '连接状态: 已连接';
+                document.getElementById('status').className = 'status connected';
+                clearInterval(reconnectInterval);
+                
+                // 定期发送心跳
+                setInterval(() => {
+                    if (ws.readyState === WebSocket.OPEN) {
+                        ws.send('ping');
+                    }
+                }, 30000);
+            };
+            
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                console.log('收到消息:', data);
+                
+                switch(data.type) {
+                    case 'connected':
+                        console.log('客户端ID:', data.client_id);
+                        addMessage(`已连接到 ${tableName} 表的实时更新通知`);
+                        break;
+                        
+                    case 'table_update':
+                        document.getElementById('lastUpdate').textContent =
+                            `最后更新: ${new Date(data.timestamp).toLocaleString()}`;
+                        
+                        // 在这里触发数据重新加载
+                        loadUpdatedData(tableName);
+                        
+                        addMessage(`表 ${data.table} 有更新`);
+                        break;
+                }
+            };
+            
+            ws.onerror = (error) => {
+                console.error('WebSocket 错误:', error);
+                document.getElementById('status').textContent = '连接状态: 错误';
+                document.getElementById('status').className = 'status disconnected';
+            };
+            
+            ws.onclose = () => {
+                console.log('WebSocket 连接关闭');
+                document.getElementById('status').textContent = '连接状态: 已断开';
+                document.getElementById('status').className = 'status disconnected';
+                
+                // 5秒后重连
+                reconnectInterval = setTimeout(() => connectWebSocket(tableName), 5000);
+            };
+        }
+        
+        function loadUpdatedData(tableName) {
+            // 这里调用你的数据加载函数
+            console.log(`检测到 ${tableName} 表更新，重新加载数据...`);
+            
+            if (tableName === 'quotes') {
+                loadQuotes();
+            } else if (tableName === 'comments') {
+                loadComments();
+            }
+        }
+        
+        function loadQuotes() {
+            fetch('http://localhost:8001/api/v1/quotes')
+                .then(response => response.json())
+                .then(data => {
+                    console.log('重新加载的名言数据:', data);
+                    
+                    const quotesList = document.getElementById('quotesList');
+                    quotesList.innerHTML = '';
+                    
+                    data.forEach(quote => {
+                        const quoteDiv = document.createElement('div');
+                        quoteDiv.className = 'quote';
+                        quoteDiv.innerHTML = `
+                            <div class="text">"${quote.text}"</div>
+                            <div class="author">— ${quote.author}</div>
+                            <div class="meta">来源: ${quote.source || '未知'} | 分类: ${quote.category}</div>
+                        `;
+                        quotesList.appendChild(quoteDiv);
+                    });
+                })
+                .catch(error => {
+                    console.error('加载名言失败:', error);
+                    addMessage('加载名言数据失败');
+                });
+        }
+        
+        function loadComments() {
+            // 这里可以实现加载评论的逻辑
+            console.log('加载评论数据...');
+            addMessage('评论表有更新，加载评论数据');
+        }
+        
+        function addMessage(msg) {
+            const div = document.createElement('div');
+            div.className = 'message';
+            div.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            document.getElementById('messages').prepend(div);
+        }
+        
+        function connectToSelectedTable() {
+            const tableName = document.getElementById('tableSelect').value;
+            connectWebSocket(tableName);
+        }
+        
+        // 页面加载时连接到默认表
+        window.addEventListener('load', () => {
+            const defaultTable = document.getElementById('tableSelect').value;
+            connectWebSocket(defaultTable);
+            loadQuotes(); // 初始加载名言数据
+        });
+    </script>
+</body>
+</html>
