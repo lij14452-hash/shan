@@ -174,29 +174,25 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _playRainSound() async {
     if (!_isPlayingRainSound) {
       try {
+        print('开始播放雨声...');
         // 使用音频文件路径
         await _audioPlayer.setSource(AssetSource('audio/rain.wav'));
-        await _audioPlayer.setVolume(0.3); // 设置音量为30%
+        print('音频文件加载成功');
+        await _audioPlayer.setVolume(0.5); // 设置音量为50%
         await _audioPlayer.setReleaseMode(ReleaseMode.loop); // 循环播放
 
-        // Web 环境下需要特殊处理
-        if (kIsWeb) {
-          // Web 环境下，尝试播放，如果失败则提示用户
-          try {
-            await _audioPlayer.resume();
-            _isPlayingRainSound = true;
-            print('Web 雨声播放开始');
-          } catch (e) {
-            print('Web 播放雨声失败（可能需要用户交互）: $e');
-            // 不抛出异常，静默处理
-          }
-        } else {
-          await _audioPlayer.resume();
-          _isPlayingRainSound = true;
-          print('雨声播放开始');
+        // 无论什么环境，都尝试播放
+        await _audioPlayer.resume();
+        _isPlayingRainSound = true;
+        print('雨声播放开始');
+        if (mounted) {
+          _showSnackBar('雨声已开启');
         }
       } catch (e) {
         print('播放雨声失败: $e');
+        if (mounted) {
+          _showSnackBar('播放雨声失败: $e');
+        }
       }
     }
   }
@@ -205,11 +201,18 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _stopRainSound() async {
     if (_isPlayingRainSound) {
       try {
+        print('停止播放雨声...');
         await _audioPlayer.stop();
         _isPlayingRainSound = false;
         print('雨声播放停止');
+        if (mounted) {
+          _showSnackBar('雨声已关闭');
+        }
       } catch (e) {
         print('停止雨声失败: $e');
+        if (mounted) {
+          _showSnackBar('停止雨声失败: $e');
+        }
       }
     }
   }
